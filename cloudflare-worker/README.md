@@ -12,6 +12,22 @@ Latencia añadida: ~100-200 ms por petición. No afecta a quién llega primero.
 
 ---
 
+## Estado actual (2026-12-10): DESPLEGADO Y FUNCIONANDO
+
+- Worker: `wallapop-proxy` en la cuenta Cloudflare del usuario.
+- URL: `https://wallapop-proxy.hmonra.workers.dev`
+- Token: guardado como secreto `PROXY_TOKEN` en el Worker y como secreto
+  `WALLAPOP_PROXY_TOKEN` en GitHub. **No se escribe en el repo.**
+- Secretos de GitHub ya configurados: `WALLAPOP_PROXY_URL` y
+  `WALLAPOP_PROXY_TOKEN`.
+- Verificado contra la API real: 200 + JSON con 40 anuncios en ~300 ms.
+- Verificado en GitHub Actions: pasada completa, sin 403, alertas enviadas.
+
+Los pasos de abajo solo hacen falta si algún día hay que recrearlo (cuenta
+nueva, cambio de subdominio, etc.).
+
+---
+
 ## 1. Crear el Worker (2 minutos, sin tarjeta)
 
 1. Crea una cuenta gratis: <https://dash.cloudflare.com/sign-up>

@@ -23,6 +23,7 @@ import sys
 import time
 import threading
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     try:
@@ -68,12 +69,28 @@ HEADERS = {
 }
 
 
+# Proxy opcional (Cloudflare Worker) para salir con una IP que Wallapop no
+# bloquee. GitHub Actions usa IPs de datacenter y CloudFront las rechaza con
+# 403. El Worker hace la peticion real con la cabecera X-DeviceOS.
+#   WALLAPOP_PROXY_URL   = https://mi-worker.miusuario.workers.dev
+#   WALLAPOP_PROXY_TOKEN = secreto compartido (opcional pero recomendado)
+PROXY_URL = (os.environ.get("WALLAPOP_PROXY_URL") or "").rstrip("/")
+PROXY_TOKEN = os.environ.get("WALLAPOP_PROXY_TOKEN") or ""
+
+
 class SearchBlocked(Exception):
     """Wallapop (CloudFront/WAF) devuelve 403: paramos la pasada entera."""
 
 
 def wallapop_get(url, params=None, timeout=20):
     """GET contra la API de Wallapop usando la mejor huella disponible."""
+    if PROXY_URL:
+        headers = dict(HEADERS)
+        if PROXY_TOKEN:
+            headers["X-Proxy-Token"] = PROXY_TOKEN
+        path = urlsplit(url).path  # p. ej. /api/v3/search
+        return requests.get(f"{PROXY_URL}{path}", params=params,
+                            headers=headers, timeout=timeout)
     if _HAS_CURL_CFFI:
         try:
             return curl_requests.get(
@@ -174,7 +191,7 @@ def search_items(keywords, min_price, max_price, order_by, location):
                     "Wallapop esta bloqueando las peticiones (403). "
                     "Pauso los escaneos y lo reintento mas tarde.",
                     key="wallapop_blocked",
-                    cooldown=3600,
+                    cooldown=21600,
                 )
                 raise SearchBlocked()
             if r.status_code == 429:
@@ -216,7 +233,7 @@ def _get_json(url, retries=3):
                     "Wallapop esta bloqueando las peticiones (403). "
                     "Pauso los escaneos y lo reintento mas tarde.",
                     key="wallapop_blocked",
-                    cooldown=3600,
+                    cooldown=21600,
                 )
                 raise SearchBlocked()
             if r.status_code == 429:
@@ -434,7 +451,7 @@ def log_error(message, key=None, cooldown=None):
 
     No suena ni vibra (disable_notification=True). Errores identicos se
     reenvian como mucho una vez cada `cooldown` segundos (15 min por defecto)
-    para no saturar. Los bloqueos 403 usan 1 hora.
+    para no saturar. Los bloqueos 403 usan 6 h (1 aviso por run).
     """
     print(f"  [!] {message}")
     if CFG is None:

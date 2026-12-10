@@ -98,14 +98,29 @@ Edita `config.json` -> `searches`. Ejemplo para mandos PS4 a 5€ o menos y PS5 
 
 ## Si Wallapop devuelve 403
 
-El 403 lo genera CloudFront/WAF de Wallapop, normalmente por IP (los runners de
-GitHub comparten IPs de datacenter). El script lo detecta y:
+El 403 lo genera CloudFront/WAF de Wallapop. **GitHub Actions usa IPs de
+datacenter y están bloqueadas**, así que la solución pasa por salir con otra IP
+sin gastar dinero:
 
-- Aborta la pasada al primer 403 (no insiste ni reintenta).
-- Manda **un solo** aviso silencioso a Telegram como máximo 1 vez por hora.
+### Opción A — Proxy propio en Cloudflare Workers (gratis, mantiene 24/7)
+
+Sigue [`cloudflare-worker/README.md`](cloudflare-worker/README.md). Son 2
+minutos y no pide tarjeta: creas un Worker que reenvía las peticiones a
+Wallapop añadiendo `X-DeviceOS: 0`, y defines en GitHub los secretos
+`WALLAPOP_PROXY_URL` y `WALLAPOP_PROXY_TOKEN`. El scanner los detecta solos.
+
+Coste: 0 €. Límite gratuito: 100 000 peticiones/día (usamos ~4 300).
+
+### Opción B — Ejecutarlo en casa (IP residencial, 100 % seguro)
+
+Móvil Android viejo con Termux, Raspberry Pi o el PC de casa. No hay bloqueo,
+pero solo funciona cuando el dispositivo está encendido.
+
+### Qué hace el script si aun así recibe 403
+
+- Aborta la pasada al primer 403 (no insiste ni reintenta en bucle).
+- Manda **un solo** aviso silencioso a Telegram (1 por hora como máximo).
 - Espera 30 min (luego 60, luego 120) antes de reintentar.
-- Al arrancar, si la primera búsqueda ya da 403, no se queda 6 h mandando
-  errores.
 
 ## Notas legales
 

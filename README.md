@@ -21,14 +21,17 @@ sospechosos (cuentas fake / inactivas).
 ## Requisitos
 
 - Python 3.10+
-- `requests`:  `pip install requests`
+- `requests`: `pip install requests`
+- `curl_cffi` (recomendado): `pip install curl_cffi` — imita la huella TLS de
+  Chrome y reduce el riesgo de que CloudFront/Wallapop bloquee las peticiones.
+  Si no está instalado, el script funciona igual con `requests`.
 - (Opcional) notificaciones de Windows: `pip install win10toast`
 
 ## Instalación
 
 ```powershell
 cd "D:\Proyecto Walla-Scanner"
-pip install requests
+pip install requests curl_cffi
 ```
 
 ## Uso
@@ -53,7 +56,11 @@ python wallapop_scanner.py --setup
 
 ## Configuración (`config.json`)
 
-- `check_interval_seconds`: cada cuánto revisa (en segundos).
+- `check_interval_seconds`: cada cuánto revisa (en segundos). Por defecto 300
+  (5 min). No lo bajes demasiado: Wallapop puede bloquear la IP con un 403.
+- Las keywords están agrupadas por PS4/PS5 y son deliberadamente específicas
+  ("roto", "piezas", "averiado", "drift"): así los juegos y accesorios no
+  ocupan los 40 resultados. Cada keyword extra es una petición más por pasada.
 - `location`: lat/lng para centrar la búsqueda (por defecto Madrid, España).
 - `searches`: lista de búsquedas. Cada una con `keywords` (puedes poner varias
   variantes), `min_price`, `max_price`, `order_by`.
@@ -88,6 +95,17 @@ Edita `config.json` -> `searches`. Ejemplo para mandos PS4 a 5€ o menos y PS5 
   "min_price": 1, "max_price": 5, "order_by": "newest"
 }
 ```
+
+## Si Wallapop devuelve 403
+
+El 403 lo genera CloudFront/WAF de Wallapop, normalmente por IP (los runners de
+GitHub comparten IPs de datacenter). El script lo detecta y:
+
+- Aborta la pasada al primer 403 (no insiste ni reintenta).
+- Manda **un solo** aviso silencioso a Telegram como máximo 1 vez por hora.
+- Espera 30 min (luego 60, luego 120) antes de reintentar.
+- Al arrancar, si la primera búsqueda ya da 403, no se queda 6 h mandando
+  errores.
 
 ## Notas legales
 

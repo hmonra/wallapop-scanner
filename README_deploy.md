@@ -36,7 +36,8 @@ de entorno al script. El script usa el Gist para persistir `seen_items.json`.
 ## Comprobar que funciona
 - GitHub Actions: pestaña Actions → verás cada ejecución y su log.
 - Railway: pestaña Deploy → logs en vivo.
-- Telegram: recibirás los avisos y el latido cada 6 pasadas sin novedad.
+- Telegram: recibirás los avisos y el latido cada 10 pasadas sin novedad
+  (unos 50 min con el intervalo de 5 min).
 
 ## Parar
 - GitHub Actions: desactiva el workflow (botón en Actions).

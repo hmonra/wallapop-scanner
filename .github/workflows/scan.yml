@@ -16,6 +16,12 @@ on:
 permissions:
   contents: write
 
+# Evita que dos runs se solapen (duplicarian alertas y competirian por el Gist).
+# Si el run anterior sigue vivo, el nuevo espera en cola y arranca al terminar.
+concurrency:
+  group: wallapop-scanner
+  cancel-in-progress: false
+
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -32,7 +38,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run scanner (bucle continuo, cada 3 min)
+      - name: Run scanner (bucle continuo, cada 5 min)
         env:
           GITHUB_TOKEN: ${{ secrets.GIST_TOKEN }}
           WALLAPOP_GIST_ID: ${{ secrets.WALLAPOP_GIST_ID }}

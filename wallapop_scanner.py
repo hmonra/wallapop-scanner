@@ -18,6 +18,7 @@ Requiere: requests
 import argparse
 import json
 import os
+import random
 import sys
 import time
 import threading
@@ -35,6 +36,16 @@ except ImportError:
     print("ERROR: falta el modulo 'requests'. Instalalo con: pip install requests")
     sys.exit(1)
 
+# curl_cffi imita la huella TLS/HTTP2 de Chrome. Es opcional: si no esta
+# instalado, se usa requests normal. Ayuda a que el WAF de Wallapop no nos
+# confunda con un bot, aunque el bloqueo principal es por IP.
+try:
+    from curl_cffi import requests as curl_requests
+    _HAS_CURL_CFFI = True
+except Exception:
+    curl_requests = None
+    _HAS_CURL_CFFI = False
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
@@ -43,10 +54,36 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
     "Origin": "https://es.wallapop.com",
     "Referer": "https://es.wallapop.com/",
+    # IMPRESCINDIBLE: sin esta cabecera CloudFront devuelve 403.
     "X-DeviceOS": "0",
+    "sec-ch-ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-site",
 }
+
+
+class SearchBlocked(Exception):
+    """Wallapop (CloudFront/WAF) devuelve 403: paramos la pasada entera."""
+
+
+def wallapop_get(url, params=None, timeout=20):
+    """GET contra la API de Wallapop usando la mejor huella disponible."""
+    if _HAS_CURL_CFFI:
+        try:
+            return curl_requests.get(
+                url, params=params, headers=HEADERS, timeout=timeout,
+                impersonate="chrome",
+            )
+        except Exception:
+            # Si curl_cffi falla (red, version, etc.) probamos con requests.
+            pass
+    return requests.get(url, params=params, headers=HEADERS, timeout=timeout)
 
 # Persistencia de estado en GitHub Gist (usado en GitHub Actions). Se configura
 # con la variable de entorno GITHUB_TOKEN y el id de gist en config.json.
@@ -129,7 +166,17 @@ def search_items(keywords, min_price, max_price, order_by, location):
     data = None
     for attempt in range(3):
         try:
-            r = requests.get(f"{API_BASE}/search", params=params, headers=HEADERS, timeout=20)
+            r = wallapop_get(f"{API_BASE}/search", params=params, timeout=20)
+            if r.status_code == 403:
+                # CloudFront/WAF nos ha bloqueado: no insistir (empeora el
+                # bloqueo). Abortamos la pasada entera y avisamos UNA vez.
+                log_error(
+                    "Wallapop esta bloqueando las peticiones (403). "
+                    "Pauso los escaneos y lo reintento mas tarde.",
+                    key="wallapop_blocked",
+                    cooldown=3600,
+                )
+                raise SearchBlocked()
             if r.status_code == 429:
                 wait = 5 * (attempt + 1)
                 print(f"  [!] Rate limit (429) en búsqueda '{keywords}'. Esperando {wait}s...")
@@ -138,6 +185,8 @@ def search_items(keywords, min_price, max_price, order_by, location):
             r.raise_for_status()
             data = r.json()
             break
+        except SearchBlocked:
+            raise
         except Exception as e:
             if attempt < 2:
                 print(f"  [!] Error en búsqueda '{keywords}': {e}")
@@ -161,7 +210,15 @@ def search_items(keywords, min_price, max_price, order_by, location):
 def _get_json(url, retries=3):
     for attempt in range(retries):
         try:
-            r = requests.get(url, headers=HEADERS, timeout=15)
+            r = wallapop_get(url, timeout=15)
+            if r.status_code == 403:
+                log_error(
+                    "Wallapop esta bloqueando las peticiones (403). "
+                    "Pauso los escaneos y lo reintento mas tarde.",
+                    key="wallapop_blocked",
+                    cooldown=3600,
+                )
+                raise SearchBlocked()
             if r.status_code == 429:
                 wait = 5 * (attempt + 1)
                 print(f"  [!] Rate limit (429). Esperando {wait}s...")
@@ -169,6 +226,8 @@ def _get_json(url, retries=3):
                 continue
             r.raise_for_status()
             return r.json()
+        except SearchBlocked:
+            raise
         except Exception as e:
             if attempt < retries - 1:
                 time.sleep(2)
@@ -370,19 +429,21 @@ _ERROR_LAST_SENT = {}
 _ERROR_COOLDOWN = 900  # 15 min entre reenvios del mismo error
 
 
-def log_error(message, key=None):
+def log_error(message, key=None, cooldown=None):
     """Imprime el error por consola y lo envia a Telegram en silencio (como log).
 
     No suena ni vibra (disable_notification=True). Errores identicos se
-    reenvian como mucho una vez cada _ERROR_COOLDOWN segundos para no saturar.
+    reenvian como mucho una vez cada `cooldown` segundos (15 min por defecto)
+    para no saturar. Los bloqueos 403 usan 1 hora.
     """
     print(f"  [!] {message}")
     if CFG is None:
         return
     if key is None:
         key = message
+    limit = _ERROR_COOLDOWN if cooldown is None else cooldown
     now = time.time()
-    if now - _ERROR_LAST_SENT.get(key, 0) < _ERROR_COOLDOWN:
+    if now - _ERROR_LAST_SENT.get(key, 0) < limit:
         return
     _ERROR_LAST_SENT[key] = now
     try:
@@ -454,11 +515,20 @@ def notify(cfg, items_to_report, search_name):
 
 
 def run_once(cfg, initial=False):
+    run_once._reports = {}
     state = load_state(cfg.get("state_file", "seen_items.json"))
     seen = set(state.get("seen", []))
     now_ms = int(time.time() * 1000)
     new_count = 0
     initial_limit = cfg.get("initial_send_count", 10)
+
+    # Contador de pasadas independiente del latido (pass_count se resetea
+    # cuando hay anuncios nuevos). Sirve para decidir cuando hacer un escaneo
+    # completo con todas las keywords.
+    total_passes = int(state.get("total_passes", 0)) + 1
+    state["total_passes"] = total_passes
+    full_every = max(1, int(cfg.get("full_scan_every_n_passes", 3)))
+    full_scan = ((total_passes - 1) % full_every == 0)
 
     # Resolver y guardar el chat_id de Telegram al arrancar (si esta vacio)
     tcfg = cfg.get("notifications", {}).get("telegram", {})
@@ -476,6 +546,16 @@ def run_once(cfg, initial=False):
     for s in cfg.get("searches", []):
         name = s.get("name", s.get("keywords"))
         keywords_list = s.get("keywords", [])
+        # En las pasadas rapidas usamos solo las keywords prioritarias (las
+        # que cubren el 90% de los anuncios). Cada N pasadas se hace un barrido
+        # completo con todas las variantes como red de seguridad.
+        priority = s.get("priority_keywords")
+        if priority:
+            if not full_scan:
+                keywords_list = priority
+            mode = "completa" if full_scan else "rapida"
+        else:
+            mode = "completa"
         min_p = s.get("min_price", 1)
         max_p = s.get("max_price", 100)
         order = s.get("order_by", "newest")
@@ -483,11 +563,13 @@ def run_once(cfg, initial=False):
         flt = cfg.get("filters", {})
         max_age = flt.get("max_item_age_hours_to_notify", 72)
 
-        print(f"[*] Buscando: {name} ({keywords_list})")
+        print(f"[*] Buscando: {name} ({mode}) ({keywords_list})")
         collected = {}
         for kw in keywords_list:
             for it in search_items(kw, min_p, max_p, order, loc):
                 collected[it["id"]] = it
+            # Pequena pausa entre keywords para no lanzar una rafaga.
+            time.sleep(random.uniform(0.8, 1.8))
 
         for it in collected.values():
             if it["id"] in seen:
@@ -664,10 +746,16 @@ def main():
     print(f"Intervalo: {interval}s | Búsquedas: {len(cfg.get('searches', []))}")
 
     if args.once:
-        run_once(cfg, initial=args.initial)
+        try:
+            run_once(cfg, initial=args.initial)
+        except SearchBlocked:
+            print("  [!] Wallapop bloqueo la peticion (403). Saliendo.")
         return
 
     first = True
+    block_strikes = 0
+    BLOCK_BASE = 1800   # primera espera tras un 403: 30 min
+    BLOCK_MAX = 7200    # tope: 2 h
     # Watchdog: si una pasada se bloquea (red colgada, etc.) mas de este tiempo,
     # forzamos la salida del proceso para que GitHub Actions lo reinicie en el
     # proximo ciclo en vez de dejar un run zombie "in progress" para siempre.
@@ -684,13 +772,26 @@ def main():
         timer.start()
         try:
             run_once(cfg, initial=(first and args.initial))
+            block_strikes = 0
+        except SearchBlocked:
+            # Cortamos el watchdog antes de dormir: si no, saltaria a los 180s.
+            timer.cancel()
+            block_strikes += 1
+            wait = min(BLOCK_BASE * (2 ** (block_strikes - 1)), BLOCK_MAX)
+            print(f"  [!] Wallapop devolvio 403 (WAF). "
+                  f"Reintento en {wait // 60} min (intento {block_strikes}).")
+            first = False
+            time.sleep(wait)
+            continue
         except Exception as e:
             log_error(f"Error inesperado: {e}", key="loop")
         finally:
             timer.cancel()
         first = False
-        print(f"[*] Esperando {interval}s...\n")
-        time.sleep(interval)
+        # Jitter: pequeña variacion aleatoria para no ir siempre a piñon fijo.
+        wait_s = interval * random.uniform(0.9, 1.1)
+        print(f"[*] Esperando {int(wait_s)}s...\n")
+        time.sleep(wait_s)
 
 
 if __name__ == "__main__":

@@ -56,8 +56,9 @@ python wallapop_scanner.py --setup
 
 ## Configuración (`config.json`)
 
-- `check_interval_seconds`: cada cuánto revisa (en segundos). Por defecto 300
-  (5 min). No lo bajes demasiado: Wallapop puede bloquear la IP con un 403.
+- `check_interval_seconds`: cada cuánto revisa (en segundos). Por defecto 180
+  (3 min). Si se acumulan 2 bloqueos 403 seguidos, el script baja solo a 300 s
+  (5 min) para no empeorar el bloqueo.
 - Las keywords están agrupadas por PS4/PS5 y son deliberadamente específicas
   ("roto", "piezas", "averiado", "drift"): así los juegos y accesorios no
   ocupan los 40 resultados. Cada keyword extra es una petición más por pasada.

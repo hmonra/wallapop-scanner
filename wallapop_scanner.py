@@ -794,6 +794,12 @@ def main():
             # Cortamos el watchdog antes de dormir: si no, saltaria a los 180s.
             timer.cancel()
             block_strikes += 1
+            # A los 2 bloqueos bajamos el ritmo de forma permanente en este
+            # proceso: probablemente la IP de salida esta marcada y machacar
+            # solo empeora las cosas.
+            if block_strikes >= 2 and interval < 300:
+                interval = 300
+                print("  [!] 2 bloqueos seguidos: bajo el intervalo a 300s.")
             wait = min(BLOCK_BASE * (2 ** (block_strikes - 1)), BLOCK_MAX)
             print(f"  [!] Wallapop devolvio 403 (WAF). "
                   f"Reintento en {wait // 60} min (intento {block_strikes}).")

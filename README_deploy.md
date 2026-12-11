@@ -5,8 +5,12 @@ Tienes dos opciones. Ambas corren sin tu PC encendido.
 ## Opción A — GitHub Actions (RECOMENDADA: 100% gratis, ilimitado)
 
 No consume crédito: GitHub permite cron jobs gratis en repos públicos. El script
-corre cada 5 min y guarda su memoria (anuncios ya vistos) en un **GitHub Gist**,
+corre cada 3 min y guarda su memoria (anuncios ya vistos) en un **GitHub Gist**,
 para no reenviarte lo mismo entre ejecuciones.
+
+El workflow se lanza **cada 15 min** y cada ejecución trabaja **50 min** y se
+corta sola. Así, si GitHub retrasa o pierde un cron (pasa), el siguiente toma el
+relevo en 15 min como mucho, sin huecos de horas.
 
 ### Pasos
 1. Crea un repo en https://github.com/new (público, sin README).
@@ -18,7 +22,7 @@ para no reenviarte lo mismo entre ejecuciones.
    - `GIST_TOKEN` = un token de GitHub con permiso `gist` (https://github.com/settings/tokens,
      marca "gist", expiración None).
 5. En **Actions** del repo, habilita el workflow "Wallapop Scanner" (primera vez
-   puede pedirte "Enable"). Se ejecutará solo cada 5 min.
+   puede pedirte "Enable"). Se ejecutará solo cada 15 min (turnos de 50 min).
 6. Para la primera pasada de prueba, ve a Actions → Workflow → "Run workflow".
 
 El workflow (` .github/workflows/scan.yml`) ya pasa esos secrets como variables

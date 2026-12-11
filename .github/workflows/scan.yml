@@ -2,15 +2,12 @@ name: Wallapop Scanner
 
 on:
   schedule:
-    # 4 arranques al dia (cada 6h), sin solape. Cada arranque vive hasta el
-    # timeout de 360 min (6h) y muere justo antes de que arranque el siguiente,
-    # asi NO hay dos ejecuciones a la vez (evita duplicados y el contador del
-    # latido se mantiene limpio y creciente). Si un run cae antes de tiempo,
-    # el watchdog lo mata y el siguiente cron (6h despues) retoma.
-    - cron: "0 0 * * *"
-    - cron: "0 6 * * *"
-    - cron: "0 12 * * *"
-    - cron: "0 18 * * *"
+    # GitHub retrasa y a veces DESCARTA los cron bajo carga (comprobado el
+    # 11/12/2026: se perdieron los de 00:00 y 06:00 y un run quedo 10 h en
+    # cola). Por eso ya NO usamos 4 arranques de 6 h: lanzamos uno cada 15 min
+    # y cada run trabaja ~50 min. Si un run muere o no llega, el siguiente cron
+    # toma el relevo en <=15 min. El grupo de concurrencia evita solapes.
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -25,7 +22,9 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    # El scanner se auto-corta a los 50 min; este timeout es la red de
+    # seguridad por si se quedara colgado.
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,7 +37,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run scanner (bucle continuo, cada 3 min)
+      - name: Run scanner (turnos de 50 min, pasadas cada 3 min)
         env:
           GITHUB_TOKEN: ${{ secrets.GIST_TOKEN }}
           WALLAPOP_GIST_ID: ${{ secrets.WALLAPOP_GIST_ID }}
@@ -47,5 +46,6 @@ jobs:
           # a Wallapop directamente (y desde GitHub suele dar 403).
           WALLAPOP_PROXY_URL: ${{ secrets.WALLAPOP_PROXY_URL }}
           WALLAPOP_PROXY_TOKEN: ${{ secrets.WALLAPOP_PROXY_TOKEN }}
+          SCANNER_MAX_MINUTES: "50"
           PYTHONUNBUFFERED: "1"
         run: python wallapop_scanner.py

@@ -773,10 +773,19 @@ def main():
     block_strikes = 0
     BLOCK_BASE = 1800   # primera espera tras un 403: 30 min
     BLOCK_MAX = 7200    # tope: 2 h
+    # Turno maximo: tras N minutos el proceso termina LIMPIAMENTE para que el
+    # siguiente run del cron tome el relevo. Asi un fallo del planificador de
+    # GitHub no nos deja 6 h a ciegas: como mucho se pierden unos minutos.
+    max_minutes = float(os.environ.get("SCANNER_MAX_MINUTES") or 0)
+    started = time.time()
+    if max_minutes:
+        print(f"Duración maxima de este turno: {max_minutes:.0f} min")
     # Watchdog: si una pasada se bloquea (red colgada, etc.) mas de este tiempo,
     # forzamos la salida del proceso para que GitHub Actions lo reinicie en el
     # proximo ciclo en vez de dejar un run zombie "in progress" para siempre.
-    PASS_TIMEOUT = 180
+    # 300s: una pasada normal tarda 10-30s, pero si hay muchos anuncios nuevos
+    # consulta vendedor/detalle de cada uno y puede acercarse a 2 min.
+    PASS_TIMEOUT = 300
 
     def _watchdog():
         print(f"[!] Watchdog: pasada bloqueada > {PASS_TIMEOUT}s. Abortando proceso.")
@@ -804,6 +813,11 @@ def main():
             print(f"  [!] Wallapop devolvio 403 (WAF). "
                   f"Reintento en {wait // 60} min (intento {block_strikes}).")
             first = False
+            # Si el turno se acaba durante la espera, salimos y que el cron
+            # arranque uno nuevo (que reintentara con la espera ya cumplida).
+            if max_minutes and (time.time() - started + wait) / 60.0 > max_minutes:
+                print("[*] Turno agotado esperando tras el 403. Salgo.")
+                break
             time.sleep(wait)
             continue
         except Exception as e:
@@ -813,6 +827,10 @@ def main():
         first = False
         # Jitter: pequeña variacion aleatoria para no ir siempre a piñon fijo.
         wait_s = interval * random.uniform(0.9, 1.1)
+        if max_minutes and (time.time() - started + wait_s) / 60.0 > max_minutes:
+            print(f"[*] Turno completado ({(time.time() - started) / 60:.0f} min). "
+                  f"Salgo para que el cron arranque el siguiente.")
+            break
         print(f"[*] Esperando {int(wait_s)}s...\n")
         time.sleep(wait_s)
 

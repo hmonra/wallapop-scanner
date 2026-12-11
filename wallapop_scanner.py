@@ -734,6 +734,43 @@ def run_once(cfg, initial=False):
     return new_count
 
 
+def dispatch_successor():
+    """Encadena el siguiente run de este mismo workflow, sin depender del cron.
+
+    El planificador de GitHub no es fiable: el 11/12/2026 se salto seguidos los
+    ticks de */15 (no creo ningun run) y en dias anteriores acumulo retrasos de
+    1-2 h. Por eso cada turno lanza el siguiente nada mas arrancar: ese run
+    queda EN COLA (grupo de concurrencia) y toma el relevo justo cuando este
+    termina. El cron se mantiene solo como red de seguridad.
+    GITHUB_TOKEN puede lanzar workflow_dispatch (requiere actions: write).
+    """
+    token = os.environ.get("GH_ACTIONS_TOKEN", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not (token and repo):
+        return False
+    ref = os.environ.get("GITHUB_REF_NAME") or "main"
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/scan.yml/dispatches"
+    headers = {
+        "Authorization": f"token {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    for attempt in range(1, 5):
+        try:
+            r = requests.post(url, headers=headers, json={"ref": ref}, timeout=20)
+            if r.status_code in (201, 204):
+                print("[*] Siguiente turno encadenado (workflow_dispatch).")
+                return True
+            print(f"  [!] No se pudo encadenar el siguiente turno: HTTP {r.status_code}")
+            if r.status_code in (401, 403):   # token sin permiso: no insistir
+                break
+        except Exception as e:
+            print(f"  [!] Error encadenando el siguiente turno: {e}")
+        time.sleep(5 * attempt)
+    log_error("No se pudo encadenar el siguiente turno del workflow", key="dispatch")
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description="Wallapop Scanner")
     parser.add_argument("--once", action="store_true", help="Ejecuta una sola pasada y sale")
@@ -780,6 +817,18 @@ def main():
     started = time.time()
     if max_minutes:
         print(f"Duración maxima de este turno: {max_minutes:.0f} min")
+    # Encadenamos el siguiente turno nada mas arrancar (solo en Actions): queda
+    # en cola y arranca cuando este acabe, aunque el cron de GitHub falle.
+    chained = False
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        chained = dispatch_successor()
+
+    def hand_off():
+        # Si al arrancar no se pudo encadenar, reintentamos antes de salir.
+        nonlocal chained
+        if not chained:
+            chained = dispatch_successor()
+
     # Watchdog: si una pasada se bloquea (red colgada, etc.) mas de este tiempo,
     # forzamos la salida del proceso para que GitHub Actions lo reinicie en el
     # proximo ciclo en vez de dejar un run zombie "in progress" para siempre.
@@ -817,6 +866,7 @@ def main():
             # arranque uno nuevo (que reintentara con la espera ya cumplida).
             if max_minutes and (time.time() - started + wait) / 60.0 > max_minutes:
                 print("[*] Turno agotado esperando tras el 403. Salgo.")
+                hand_off()
                 break
             time.sleep(wait)
             continue
@@ -829,7 +879,8 @@ def main():
         wait_s = interval * random.uniform(0.9, 1.1)
         if max_minutes and (time.time() - started + wait_s) / 60.0 > max_minutes:
             print(f"[*] Turno completado ({(time.time() - started) / 60:.0f} min). "
-                  f"Salgo para que el cron arranque el siguiente.")
+                  f"Salgo para que arranque el siguiente turno.")
+            hand_off()
             break
         print(f"[*] Esperando {int(wait_s)}s...\n")
         time.sleep(wait_s)

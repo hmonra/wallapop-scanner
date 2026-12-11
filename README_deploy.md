@@ -9,8 +9,12 @@ corre cada 3 min y guarda su memoria (anuncios ya vistos) en un **GitHub Gist**,
 para no reenviarte lo mismo entre ejecuciones.
 
 El workflow se lanza **cada 15 min** y cada ejecución trabaja **50 min** y se
-corta sola. Así, si GitHub retrasa o pierde un cron (pasa), el siguiente toma el
-relevo en 15 min como mucho, sin huecos de horas.
+corta sola. Pero el cron de GitHub no es fiable (comprobado el 11/12/2026: se
+saltó varios ticks seguidos sin crear ningún run, y otros días acumuló retrasos
+de 1-2 h). Por eso el mecanismo real es una **cadena**: cada run lanza el
+siguiente con `workflow_dispatch` nada más arrancar, y ese queda en cola hasta
+que el actual termina. El cron queda solo como red de seguridad. El grupo de
+concurrencia impide que dos runs se solapen.
 
 ### Pasos
 1. Crea un repo en https://github.com/new (público, sin README).
@@ -23,6 +27,8 @@ relevo en 15 min como mucho, sin huecos de horas.
      marca "gist", expiración None).
 5. En **Actions** del repo, habilita el workflow "Wallapop Scanner" (primera vez
    puede pedirte "Enable"). Se ejecutará solo cada 15 min (turnos de 50 min).
+   La primera vez pulsa **Run workflow**: a partir de ahí los turnos se encadenan
+   solos y ya no hace falta tocar nada.
 6. Para la primera pasada de prueba, ve a Actions → Workflow → "Run workflow".
 
 El workflow (` .github/workflows/scan.yml`) ya pasa esos secrets como variables

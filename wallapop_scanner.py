@@ -9,6 +9,7 @@ actividad de ventas, etc.) y te avisa por consola, archivo y (opcional) Telegram
 Uso:
     python wallapop_scanner.py          # modo monitor continuo
     python wallapop_scanner.py --once   # una sola pasada (útil para programar con el Task Scheduler)
+    python wallapop_scanner.py --seed   # pasada de estreno: marca lo existente como visto sin avisar
     python wallapop_scanner.py --setup  # guía para configurar Telegram
 
 Requiere: requests
@@ -19,6 +20,7 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
 import time
 import threading
@@ -312,12 +314,44 @@ def user_is_suspicious(user, stats, filters, now_ms):
     return False, "", counters
 
 
-def title_has_excluded(title, exclude_keywords):
-    t = title.lower()
-    for kw in exclude_keywords:
-        if kw.lower() in t:
+_KW_RE_CACHE = {}
+
+
+def _kw_regex(kw):
+    """Regex de palabra completa (con plural -s/-es) para una keyword.
+
+    Evita los falsos positivos del matching por subcadena: 'media' ya no
+    coincide con 'multimedia' ni 'gen' con 'urgente'. Las frases (con espacio)
+    se buscan tal cual.
+    """
+    key = (kw or "").strip().lower()
+    if not key:
+        return None
+    rx = _KW_RE_CACHE.get(key)
+    if rx is None:
+        if " " in key:
+            rx = re.compile(re.escape(key))
+        else:
+            rx = re.compile(
+                r"(?<![0-9a-záéíóúüñ])" + re.escape(key)
+                + r"(?:s|es)?(?![0-9a-záéíóúüñ])"
+            )
+        _KW_RE_CACHE[key] = rx
+    return rx
+
+
+def text_matches(title, keywords):
+    """Devuelve la primera keyword que aparece en el titulo (o None)."""
+    t = (title or "").lower()
+    for kw in keywords:
+        rx = _kw_regex(kw)
+        if rx and rx.search(t):
             return kw
     return None
+
+
+def title_has_excluded(title, exclude_keywords):
+    return text_matches(title, exclude_keywords)
 
 
 def item_age_hours(created_at_ms, now_ms):
@@ -531,10 +565,19 @@ def notify(cfg, items_to_report, search_name):
     print(f"  [i] Telegram: enviados {tg_sent}/{len(items_to_report)} para '{search_name}'")
 
 
-def run_once(cfg, initial=False):
+def run_once(cfg, initial=False, seed=False):
     run_once._reports = {}
     state = load_state(cfg.get("state_file", "seen_items.json"))
     seen = set(state.get("seen", []))
+    # Pasada de estreno (seed): marca como vistos los anuncios que ya existian
+    # para no enviar una rafaga de anuncios viejos al anadir keywords nuevas.
+    # Se activa una sola vez con "seed_on_next_run" y queda registrado en el
+    # estado (Gist), asi no se repite en cada turno.
+    if not seed:
+        seed = bool(cfg.get("seed_on_next_run")) and not state.get("seed_done")
+    if seed:
+        initial = False
+        print("[*] Pasada SEED: marco los anuncios existentes como vistos (sin avisar).")
     now_ms = int(time.time() * 1000)
     new_count = 0
     initial_limit = cfg.get("initial_send_count", 10)
@@ -598,7 +641,45 @@ def run_once(cfg, initial=False):
                 seen.add(it["id"])
                 continue
 
-            title = it.get("title", "")
+            title = it.get("title", "") or ""
+
+            # Modo seed: nos basta con marcar como visto lo que ya existia.
+            # Dejamos sin marcar lo publicado en los ultimos minutos para que
+            # la siguiente pasada normal lo avise como novedad.
+            if seed:
+                if age_h * 60 < float(cfg.get("seed_keep_minutes", 15)):
+                    continue
+                seen.add(it["id"])
+                continue
+
+            # La API a veces ignora el rango de precio pedido: guardia local.
+            price = (it.get("price") or {}).get("amount")
+            if price is None or price < min_p or price > max_p:
+                seen.add(it["id"])
+                print(f"  [-]Descartado (precio {price} fuera de {min_p}-{max_p}): {title}")
+                continue
+
+            # Solo anuncios del pais configurado (evita envios PT/IT caros).
+            allowed_cc = flt.get("allowed_countries") or []
+            cc = (it.get("location") or {}).get("country_code")
+            if allowed_cc and cc and cc.upper() not in [c.upper() for c in allowed_cc]:
+                seen.add(it["id"])
+                print(f"  [-]Descartado (pais {cc}): {title}")
+                continue
+
+            # Descarta videojuegos por taxonomia: la palabra "control" del
+            # titulo puede colar juegos tipo "Edge of Control". Solo se
+            # conservan si el titulo menciona claramente un mando.
+            tax = it.get("taxonomy")
+            if isinstance(tax, list) and tax and isinstance(tax[-1], dict):
+                hoja = str(tax[-1].get("name", "")).strip().lower()
+                if hoja == "videojuegos":
+                    fuertes = ["mando", "dualshock", "dualsense", "controlador", "sixaxis"]
+                    if not text_matches(title, fuertes):
+                        seen.add(it["id"])
+                        print(f"  [-]Descartado (videojuego): {title}")
+                        continue
+
             excl = title_has_excluded(title, flt.get("exclude_keywords", []))
             if excl:
                 seen.add(it["id"])
@@ -606,28 +687,27 @@ def run_once(cfg, initial=False):
                 continue
 
             # Filtro de relevancia: el titulo debe mencionar alguna de estas
-            # palabras (utl para descartar juegos/accesorios que Wallapop
+            # palabras (util para descartar juegos/accesorios que Wallapop
             # devuelve igual con la keyword "mando ps4").
             must = flt.get("must_mention", [])
-            if must and not any(k.lower() in title.lower() for k in must):
+            if must and not text_matches(title, must):
                 seen.add(it["id"])
                 print(f"  [-]Descartado (no es mando): {title}")
                 continue
 
             req_kw = flt.get("require_keywords_in_title", [])
-            if req_kw and not any(k.lower() in title.lower() for k in req_kw):
+            if req_kw and not text_matches(title, req_kw):
                 seen.add(it["id"])
                 continue
 
             # Filtro de originalidad: descarta mandos no oficiales / third-party
             if flt.get("require_original", False):
-                tl = title.lower()
                 non_original = [
-                    "compatible", "alternativo", "alternativa", "generico", "gen", "marca",
+                    "compatible", "alternativo", "alternativa", "generico", "marca",
                     "third party", "third-party", "no original", "no oficial", "reacondicionado",
                     "recambio", "universal", "clone", "clon", "fake", "imitation",
                 ]
-                if any(k in tl for k in non_original):
+                if text_matches(title, non_original):
                     seen.add(it["id"])
                     print(f"  [-]Descartado (no original): {title}")
                     continue
@@ -710,6 +790,9 @@ def run_once(cfg, initial=False):
     if len(seen) > 5000:
         seen = set(list(seen)[-3000:])
     state["seen"] = list(seen)
+    if seed:
+        state["seed_done"] = True
+        print(f"[*] Seed completado: {len(seen)} anuncios en estado.")
 
     # Heartbeat: contamos SOLO pasadas sin novedad. Si hay anuncios nuevos,
     # reiniciamos el contador a 0 (no queremos latidos tras actividad real).
@@ -722,7 +805,7 @@ def run_once(cfg, initial=False):
     state["pass_count"] = pass_count
     save_state(cfg.get("state_file", "seen_items.json"), state)
 
-    if hb.get("enabled") and new_count == 0:
+    if hb.get("enabled") and new_count == 0 and not seed:
         if pass_count % every == 0:
             msg = (f"💓 <b>Wallapop Scanner - latido</b>\n"
                    f"Pasada #{pass_count} realizada. 0 mandos nuevos encontrados.\n"
@@ -774,6 +857,7 @@ def dispatch_successor():
 def main():
     parser = argparse.ArgumentParser(description="Wallapop Scanner")
     parser.add_argument("--once", action="store_true", help="Ejecuta una sola pasada y sale")
+    parser.add_argument("--seed", action="store_true", help="Pasada de estreno: marca los anuncios existentes como vistos sin avisar")
     parser.add_argument("--initial", action="store_true", help="En la primera pasada envia los N ultimos anuncios validos como prueba")
     parser.add_argument("--setup", action="store_true", help="Ayuda para configurar Telegram")
     args = parser.parse_args()
@@ -799,9 +883,9 @@ def main():
     print(f"=== Wallapop Scanner iniciado ===")
     print(f"Intervalo: {interval}s | Búsquedas: {len(cfg.get('searches', []))}")
 
-    if args.once:
+    if args.once or args.seed:
         try:
-            run_once(cfg, initial=args.initial)
+            run_once(cfg, initial=args.initial, seed=args.seed)
         except SearchBlocked:
             print("  [!] Wallapop bloqueo la peticion (403). Saliendo.")
         return
